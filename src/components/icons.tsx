@@ -86,3 +86,33 @@ export const IconGrid = (p: P) => (
 export const IconBolt = (p: P) => (
   <svg {...base(p)}><path d="M13 2L4 14h6l-1 8 9-12h-6l1-8z" /></svg>
 );
+export const IconInference = (p: P) => (
+  <svg {...base(p)}><circle cx="10.5" cy="10.5" r="6.5" /><path d="M15.5 15.5L21 21" /><path d="M8 10.5h5M10.5 8v5" /></svg>
+);
+export const IconLock = (p: P) => (
+  <svg {...base(p)}><rect x="5" y="11" width="14" height="9" rx="2" /><path d="M8 11V8a4 4 0 018 0v3" /></svg>
+);
+export const IconUnlock = (p: P) => (
+  <svg {...base(p)}><rect x="5" y="11" width="14" height="9" rx="2" /><path d="M8 11V8a4 4 0 017.5-2" /></svg>
+);
+export const IconRefresh = (p: P) => (
+  <svg {...base(p)}><path d="M20 11a8 8 0 10-2.3 5.7" /><path d="M20 5v6h-6" /></svg>
+);
+export const IconStop = (p: P) => (
+  <svg {...base(p)}><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none" /></svg>
+);
+export const IconPlus = (p: P) => (
+  <svg {...base(p)}><path d="M12 5v14M5 12h14" /></svg>
+);
+export const IconCopy = (p: P) => (
+  <svg {...base(p)}><rect x="9" y="9" width="12" height="12" rx="2" /><path d="M5 15V5a2 2 0 012-2h10" /></svg>
+);
+export const IconEye = (p: P) => (
+  <svg {...base(p)}><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z" /><circle cx="12" cy="12" r="3" /></svg>
+);
+export const IconWand = (p: P) => (
+  <svg {...base(p)}><path d="M15 4V2M15 10V8M11 6H9M21 6h-2" /><path d="M6 22L4 20l11-11 2 2L6 22z" /></svg>
+);
+export const IconAlert = (p: P) => (
+  <svg {...base(p)}><path d="M12 3l10 18H2L12 3z" /><path d="M12 10v5" /><path d="M12 18.5v.5" /></svg>
+);

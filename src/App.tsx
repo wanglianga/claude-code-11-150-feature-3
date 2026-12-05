@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Workbench, PlaybackController } from './core/workbench';
+import { InferenceLab } from './core/inference/lab';
 import { serializeExperiment, parseExperiment, downloadTextFile } from './core/codec';
 import { idbStore, AUTOSAVE_KEY, buildSavedMeta } from './storage/idb';
 import { countLive } from './core/patterns';
@@ -11,8 +12,9 @@ import { MetricsPanel } from './components/MetricsPanel';
 import { BenchPanel } from './components/BenchPanel';
 import { VerifyPanel } from './components/VerifyPanel';
 import { LibraryPanel } from './components/LibraryPanel';
+import { InferencePanel } from './components/inference/InferencePanel';
 import {
-  IconSave, IconDownload, IconUpload, IconSearch, IconChart, IconBolt, IconFlask, IconDb,
+  IconSave, IconDownload, IconUpload, IconSearch, IconChart, IconBolt, IconFlask, IconDb, IconInference,
 } from './components/icons';
 import type { Tool, RightTab, ToastMsg } from './ui/types';
 
@@ -20,6 +22,7 @@ const TABS: Array<{ id: RightTab; label: string; icon: React.ReactNode }> = [
   { id: 'inspect', label: '格子检视', icon: <IconSearch width={15} height={15} /> },
   { id: 'telemetry', label: '实时遥测', icon: <IconChart width={15} height={15} /> },
   { id: 'bench', label: '性能基准', icon: <IconBolt width={15} height={15} /> },
+  { id: 'inference', label: 'B/S 反推', icon: <IconInference width={15} height={15} /> },
   { id: 'verify', label: '验证核查', icon: <IconFlask width={15} height={15} /> },
   { id: 'library', label: '实验库', icon: <IconDb width={15} height={15} /> },
 ];
@@ -37,6 +40,11 @@ export default function App() {
   const pbRef = useRef<PlaybackController | null>(null);
   if (!pbRef.current) pbRef.current = new PlaybackController(wb);
   const playback = pbRef.current;
+
+  // B/S 反推实验台单例（与 Workbench 运行体系分离：采用只另开基础运行，不覆盖参考运行）。
+  const labRef = useRef<InferenceLab | null>(null);
+  if (!labRef.current) labRef.current = new InferenceLab();
+  const lab = labRef.current;
 
   // 订阅 Workbench 单调修订号：任何步进/分支/游标/版本变更都触发重渲染。
   useSyncExternalStore(wb.subscribe, () => wb.versions.revision);
@@ -382,6 +390,7 @@ export default function App() {
             {rightTab === 'inspect' && <Inspector wb={wb} inspect={inspect} />}
             {rightTab === 'telemetry' && <MetricsPanel wb={wb} />}
             {rightTab === 'bench' && <BenchPanel />}
+            {rightTab === 'inference' && <InferencePanel lab={lab} wb={wb} notify={notify} />}
             {rightTab === 'verify' && <VerifyPanel />}
             {rightTab === 'library' && (
               <LibraryPanel

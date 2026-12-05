@@ -19,6 +19,7 @@ import { serializeExperiment, parseExperiment } from './codec';
 import { Workbench, PlaybackController } from './workbench';
 import { IdbStore, AUTOSAVE_KEY } from '../storage/idb';
 import { CONWAY_RULE, B0_EMPTY_RULE, runBenchmark, makeRandomHalf512Scenario } from './bench';
+import { runInferenceChecks } from './inference/inferenceVerify';
 import type { BoundaryMode, CellGrid, Rule } from './types';
 
 export interface CheckResult {
@@ -488,6 +489,19 @@ export async function runVerification(onProgress?: (done: number, total: number,
       },
     },
   ];
+
+  // B/S 反推专项核查（15 项）接入同一套件，浏览器面板与 Node 脚本同源执行。
+  const infResults = await runInferenceChecks(ctx.idb);
+  for (const inf of infResults) {
+    defs.push({
+      id: inf.id,
+      name: inf.name,
+      fn: () => {
+        if (!inf.passed) throw new Error(inf.detail);
+        return inf.detail;
+      },
+    });
+  }
 
   for (let i = 0; i < defs.length; i++) {
     const d = defs[i];

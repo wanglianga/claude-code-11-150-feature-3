@@ -1,10 +1,13 @@
 /**
  * IndexedDB 工程存储（浏览器端）。
  *
- * 两个 object store：
- * - experiments：命名保存的实验工程，记录为完整实验 JSON 文本 + 列表元数据；
- * - kv：键值区，当前用于 autosave（刷新后恢复活动运行）。
+ * object store：
+ * - experiments（v1）：命名保存的实验工程，记录为完整实验 JSON 文本 + 列表元数据；
+ * - kv（v1）：键值区，用于实验 autosave 与反推实验 autosave；
+ * - infer-samples / infer-evidence / infer-candidates / infer-adoptions（v2 新增）：
+ *   反推实验的四类资产分开保存 —— 样本资产、反推证据、候选规则、采用运行互不覆盖。
  *
+ * v1 → v2 升级只新增 store，旧 experiments/kv 数据原样保留。
  * factory 可注入（Node 验证时传入 fake-indexeddb）；浏览器使用全局 indexedDB。
  * 所有方法返回 Promise，调用方（React 层）负责错误提示与加载态。
  */
@@ -12,10 +15,72 @@
 import type { BoundaryMode, Rule } from '../core/types';
 
 export const DB_NAME = 'cell-workbench-db';
-export const DB_VERSION = 1;
+export const DB_VERSION = 2;
 export const STORE_EXPERIMENTS = 'experiments';
 export const STORE_KV = 'kv';
 export const AUTOSAVE_KEY = 'autosave-active-run-v1';
+/** 反推实验 autosave（InferenceLab 快照 JSON 文本）。 */
+export const AUTOSAVE_INFER_KEY = 'autosave-inference-lab-v1';
+
+// ---- 反推四类存储 ----
+export const STORE_INFER_SAMPLES = 'infer-samples';
+export const STORE_INFER_EVIDENCE = 'infer-evidence';
+export const STORE_INFER_CANDIDATES = 'infer-candidates';
+export const STORE_INFER_ADOPTIONS = 'infer-adoptions';
+
+/** 反推样本资产记录（网格以 base64 文本持久化，与实验 JSON 同编码）。 */
+export interface InferSampleRecord {
+  id: string;
+  bundleId: string;
+  name: string;
+  width: number;
+  height: number;
+  boundary: BoundaryMode;
+  parentB64: string;
+  childB64: string;
+  observedB64: string;
+  createdAt: number;
+  savedAt: number;
+}
+
+/** 反推证据记录：逐格证据/18 位状态/冲突的 JSON 文本，按输入指纹对应。 */
+export interface InferEvidenceRecord {
+  id: string; // = bundleId
+  fingerprint: string;
+  sampleCount: number;
+  observedCellCount: number;
+  /** 18 位锁（null/0/1）与参考位，随证据一并持久化，重开时完整还原。 */
+  locks: Array<0 | 1 | null>;
+  referenceBits: Array<0 | 1>;
+  json: string;
+  savedAt: number;
+}
+
+/** 候选规则记录：候选空间、自由位、双策略推荐位串与候选清单（截断时仅含推荐）。 */
+export interface InferCandidateRecord {
+  id: string; // = bundleId
+  fingerprint: string;
+  candidateCount: number;
+  freeBitCount: number;
+  truncated: boolean;
+  json: string;
+  savedAt: number;
+}
+
+/** 采用运行记录：采用了哪条候选、对应哪个 Workbench 运行（原参考运行不覆盖）。 */
+export interface InferAdoptionRecord {
+  id: string;
+  bundleId: string;
+  fingerprint: string;
+  adoptedAt: number;
+  strategy: 'hamming-first' | 'sparse-first';
+  bits: Array<0 | 1>;
+  rule: Rule;
+  sampleCount: number;
+  candidateCount: number;
+  runId: string | null;
+  note: string;
+}
 
 export interface SavedExperimentMeta {
   id: string;
@@ -43,6 +108,23 @@ function openDatabase(factory: IDBFactory, name: string, version: number): Promi
       }
       if (!db.objectStoreNames.contains(STORE_KV)) {
         db.createObjectStore(STORE_KV);
+      }
+      // v2：反推四类存储（旧库升级时新增，不动既有数据）。
+      if (!db.objectStoreNames.contains(STORE_INFER_SAMPLES)) {
+        const s = db.createObjectStore(STORE_INFER_SAMPLES, { keyPath: 'id' });
+        s.createIndex('bundleId', 'bundleId');
+        s.createIndex('savedAt', 'savedAt');
+      }
+      if (!db.objectStoreNames.contains(STORE_INFER_EVIDENCE)) {
+        db.createObjectStore(STORE_INFER_EVIDENCE, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORE_INFER_CANDIDATES)) {
+        db.createObjectStore(STORE_INFER_CANDIDATES, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORE_INFER_ADOPTIONS)) {
+        const a = db.createObjectStore(STORE_INFER_ADOPTIONS, { keyPath: 'id' });
+        a.createIndex('bundleId', 'bundleId');
+        a.createIndex('adoptedAt', 'adoptedAt');
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -113,6 +195,97 @@ export class IdbStore {
   async deleteKv(key: string): Promise<void> {
     const db = await this.db();
     await tx(db, STORE_KV, 'readwrite', (s) => s.delete(key));
+  }
+
+  // ---------- 反推四类存储（样本/证据/候选/采用分开保存） ----------
+
+  /** 覆盖写入一个反推包的全部样本（先按 bundleId 清旧，再写新，保证与当前资产一致）。 */
+  async saveInferSamples(bundleId: string, records: InferSampleRecord[]): Promise<void> {
+    const db = await this.db();
+    await new Promise<void>((resolve, reject) => {
+      const t = db.transaction(STORE_INFER_SAMPLES, 'readwrite');
+      const store = t.objectStore(STORE_INFER_SAMPLES);
+      const idx = store.index('bundleId');
+      const toDelete = idx.getAllKeys(bundleId);
+      toDelete.onsuccess = () => {
+        for (const key of toDelete.result as IDBValidKey[]) store.delete(key);
+        for (const rec of records) store.put(rec);
+      };
+      t.oncomplete = () => resolve();
+      t.onabort = () => reject(t.error ?? new Error('反推样本事务中止'));
+      t.onerror = () => reject(t.error ?? new Error('反推样本事务失败'));
+    });
+  }
+
+  async listInferSamples(bundleId: string): Promise<InferSampleRecord[]> {
+    const db = await this.db();
+    return new Promise((resolve, reject) => {
+      const t = db.transaction(STORE_INFER_SAMPLES, 'readonly');
+      const req = t.objectStore(STORE_INFER_SAMPLES).index('bundleId').getAll(bundleId) as IDBRequest<InferSampleRecord[]>;
+      req.onsuccess = () => resolve((req.result ?? []).sort((a, b) => a.createdAt - b.createdAt));
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  async saveInferEvidence(record: InferEvidenceRecord): Promise<void> {
+    const db = await this.db();
+    await tx(db, STORE_INFER_EVIDENCE, 'readwrite', (s) => s.put(record));
+  }
+
+  async loadInferEvidence(bundleId: string): Promise<InferEvidenceRecord | undefined> {
+    const db = await this.db();
+    return tx<InferEvidenceRecord | undefined>(db, STORE_INFER_EVIDENCE, 'readonly', (s) => s.get(bundleId) as IDBRequest<InferEvidenceRecord | undefined>);
+  }
+
+  async saveInferCandidates(record: InferCandidateRecord): Promise<void> {
+    const db = await this.db();
+    await tx(db, STORE_INFER_CANDIDATES, 'readwrite', (s) => s.put(record));
+  }
+
+  async loadInferCandidates(bundleId: string): Promise<InferCandidateRecord | undefined> {
+    const db = await this.db();
+    return tx<InferCandidateRecord | undefined>(db, STORE_INFER_CANDIDATES, 'readonly', (s) => s.get(bundleId) as IDBRequest<InferCandidateRecord | undefined>);
+  }
+
+  async saveInferAdoption(record: InferAdoptionRecord): Promise<void> {
+    const db = await this.db();
+    await tx(db, STORE_INFER_ADOPTIONS, 'readwrite', (s) => s.put(record));
+  }
+
+  async listInferAdoptions(bundleId: string): Promise<InferAdoptionRecord[]> {
+    const db = await this.db();
+    return new Promise((resolve, reject) => {
+      const t = db.transaction(STORE_INFER_ADOPTIONS, 'readonly');
+      const req = t.objectStore(STORE_INFER_ADOPTIONS).index('bundleId').getAll(bundleId) as IDBRequest<InferAdoptionRecord[]>;
+      req.onsuccess = () => resolve((req.result ?? []).sort((a, b) => b.adoptedAt - a.adoptedAt));
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  /** 删除一个反推包的全部四类数据（样本/证据/候选/采用）。 */
+  async deleteInferBundle(bundleId: string): Promise<void> {
+    const db = await this.db();
+    await new Promise<void>((resolve, reject) => {
+      const t = db.transaction(
+        [STORE_INFER_SAMPLES, STORE_INFER_EVIDENCE, STORE_INFER_CANDIDATES, STORE_INFER_ADOPTIONS],
+        'readwrite',
+      );
+      const sampleStore = t.objectStore(STORE_INFER_SAMPLES);
+      const delReq = sampleStore.index('bundleId').getAllKeys(bundleId);
+      delReq.onsuccess = () => {
+        for (const key of delReq.result as IDBValidKey[]) sampleStore.delete(key);
+        t.objectStore(STORE_INFER_EVIDENCE).delete(bundleId);
+        t.objectStore(STORE_INFER_CANDIDATES).delete(bundleId);
+        const adoptStore = t.objectStore(STORE_INFER_ADOPTIONS);
+        const adoptKeys = adoptStore.index('bundleId').getAllKeys(bundleId);
+        adoptKeys.onsuccess = () => {
+          for (const key of adoptKeys.result as IDBValidKey[]) adoptStore.delete(key);
+        };
+      };
+      t.oncomplete = () => resolve();
+      t.onabort = () => reject(t.error ?? new Error('反推包删除事务中止'));
+      t.onerror = () => reject(t.error ?? new Error('反推包删除事务失败'));
+    });
   }
 }
 

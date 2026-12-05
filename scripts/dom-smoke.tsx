@@ -47,7 +47,7 @@ async function main(): Promise<number> {
   // 1) 初始渲染
   const bodyText = document.body.textContent ?? '';
   check('顶栏标题渲染', bodyText.includes('元胞工作台'));
-  check('五个右侧标签页', document.querySelectorAll('.tab-btn').length === 5, `实际 ${document.querySelectorAll('.tab-btn').length}`);
+  check('六个右侧标签页', document.querySelectorAll('.tab-btn').length === 6, `实际 ${document.querySelectorAll('.tab-btn').length}`);
   check('规则代号初始 B3/S23', (document.querySelector('.rule-code-display')?.textContent ?? '').includes('B3/S23'), document.querySelector('.rule-code-display')?.textContent);
   check('Canvas 元素已挂载', !!document.querySelector('canvas.pixel-canvas'));
   check('版本向量芯片', bodyText.includes('初态 v') && bodyText.includes('epoch'));
@@ -113,10 +113,67 @@ async function main(): Promise<number> {
     await sleep(250);
     checkItems = document.querySelectorAll('.check-item').length;
     failItems = document.querySelectorAll('.check-fail').length;
-    if (checkItems >= 13) break;
+    if (checkItems >= 28) break;
   }
-  check('验证面板渲染 13 项核查', checkItems === 13, `items=${checkItems}`);
+  check('验证面板渲染 28 项核查（13 基础 + 15 反推）', checkItems === 28, `items=${checkItems}`);
   check('浏览器内核查全部通过', failItems === 0, `fail=${failItems}; ${[...document.querySelectorAll('.check-fail .check-name')].map((e) => e.textContent).join('; ')}`);
+
+  // 7.5) B/S 反推实验：载入示例 → 运行 → 2^17 候选 → 双推荐 → 自由位试算 → 采用另开运行 → 导出 → autosave
+  click(buttonByText('B/S 反推'));
+  await act(async () => { await sleep(60); });
+  const infPanel = document.querySelector('.inference-panel') as HTMLElement;
+  check('反推面板已挂载', !!infPanel);
+  const infButton = (substr: string): HTMLButtonElement => {
+    const btn = [...infPanel.querySelectorAll('button')].find((b) => (b.textContent ?? '').includes(substr));
+    if (!btn) throw new Error(`反推面板找不到按钮「${substr}」`);
+    return btn as HTMLButtonElement;
+  };
+  click(infButton('载入 8×8 环面示例'));
+  await act(async () => { await sleep(60); });
+  check('示例样本 mini canvas 渲染', !!infPanel.querySelector('canvas.inf-mini-canvas'));
+  check('示例样本标签出现', (infPanel.querySelector('.inf-sample-tab')?.textContent ?? '').includes('8×8'));
+  click(infButton('运行/恢复反推'));
+  for (let i = 0; i < 60; i++) {
+    await sleep(200);
+    if ((infPanel.querySelector('.inf-candidate-count')?.textContent ?? '').includes('2^17')) break;
+  }
+  const candText = infPanel.querySelector('.inf-candidate-count')?.textContent ?? '';
+  check('反推候选数显示 2^17', candText.includes('2^17'), candText);
+  check('只钉死 S0 的说明', (infPanel.textContent ?? '').includes('S0=1'));
+  const recoCards = infPanel.querySelectorAll('.inf-reco-card');
+  check('双策略推荐卡片各一张', recoCards.length === 2, `实际 ${recoCards.length}`);
+  check('稀疏推荐代号 B∅/S0', (infPanel.textContent ?? '').includes('B∅/S0'));
+  check('验证世界真实演化（全空 64 与保持空 0）', (infPanel.textContent ?? '').includes('64'));
+  const trialBtns = infPanel.querySelectorAll('.inf-trial-btn');
+  check('17 个自由位试算按钮', trialBtns.length === 17, `实际 ${trialBtns.length}`);
+  click(trialBtns[0] as HTMLButtonElement);
+  await act(async () => { await sleep(60); });
+  check('自由位试算后观测结论仍满足', !!infPanel.querySelector('.inf-ok'), infPanel.querySelector('.inf-trial-box')?.textContent?.slice(0, 120));
+  const runItemsBeforeAdopt = document.querySelectorAll('.run-item').length;
+  const adoptButtons = [...infPanel.querySelectorAll('button')].filter((b) => (b.textContent ?? '').includes('采用并另开基础运行'));
+  check('两个采用按钮', adoptButtons.length === 2);
+  click(adoptButtons[1] as HTMLButtonElement); // 策略乙（稀疏）
+  await act(async () => { await sleep(80); });
+  check('采用后运行列表 +1（另开基础运行，不覆盖参考）', document.querySelectorAll('.run-item').length === runItemsBeforeAdopt + 1);
+  check('采用运行代号 B∅/S0', (document.querySelector('.rule-code-display')?.textContent ?? '').includes('B∅/S0'));
+  click(infButton('导出 JSON'));
+  await act(async () => { await sleep(100); });
+  check('反推 JSON 导出提示', (document.body.textContent ?? '').includes('已导出反推 JSON'));
+  // autosave：防抖 1 秒后 kv 中应有反推快照
+  const { idbStore, AUTOSAVE_INFER_KEY } = await import('../src/storage/idb');
+  await act(async () => { await sleep(1200); });
+  const autoInf = await idbStore.getKv<{ json: string }>(AUTOSAVE_INFER_KEY);
+  check('反推 autosave 写入 IndexedDB kv', !!autoInf?.json && autoInf.json.includes('cell-workbench-inference'));
+  click(infButton('存入 IDB'));
+  await act(async () => { await sleep(300); });
+  const infSampleRecs = await idbStore.listInferSamples('inference-lab-primary');
+  check('四类存储之 infer-samples 落库 1 条', infSampleRecs.length === 1, `实际 ${infSampleRecs.length}`);
+  // 切回采用前的 B03/S23 运行，保证后续实验库/撤销链路基于原参考运行（采用运行独立保留在列表）。
+  const targetRun = [...document.querySelectorAll('.run-item')].find((el) => (el.textContent ?? '').includes('B03/S23')) as HTMLButtonElement | undefined;
+  check('能找到采用前的 B03/S23 运行', !!targetRun);
+  if (targetRun) click(targetRun);
+  await act(async () => { await sleep(60); });
+  check('已切回 B03/S23 原参考运行', (document.querySelector('.rule-code-display')?.textContent ?? '').includes('B03/S23'));
 
   // 8) 保存到 IndexedDB → 实验库出现记录
   click(buttonByText('保存工程'));
